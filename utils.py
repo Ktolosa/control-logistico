@@ -319,23 +319,32 @@ def init_tracking_db_2():
             if conn: conn.close()
 
 def guardar_base_tracking_2(df_datos):
-    """Guarda masivamente un DataFrame con la estructura de Master Honduras"""
+    """Guarda masivamente un DataFrame con la estructura:
+    Máster, Package Number, Tracking Number, Valor impuestos
+    """
     conn = get_connection() 
     if not conn: return False, "Error de Conexión"
     try:
         cur = conn.cursor()
-        
+
+        def limpiar_float(val):
+            if pd.isna(val) or str(val).strip() == "":
+                return 0.0
+            try:
+                s = str(val).replace(",", "").replace("$", "").replace("L", "").strip()
+                return float(s)
+            except:
+                return 0.0
+
         vals = []
-        for index, row in df_datos.iterrows():
-            vals.append((
-                str(row.get('Máster', '')) if pd.notna(row.get('Máster')) else '',
-                str(row.get('Tracking number', '')) if pd.notna(row.get('Tracking number')) else '',
-                str(row.get('Package Number', '')) if pd.notna(row.get('Package Number')) else '',
-                float(row.get('Impuestos L', 0.0)) if pd.notna(row.get('Impuestos L')) else 0.0,
-                str(row.get('Ducas', '')) if pd.notna(row.get('Ducas')) else '',
-                float(row.get('Tasa de cambio', 0.0)) if pd.notna(row.get('Tasa de cambio')) else 0.0,
-                float(row.get('Impuestos $', 0.0)) if pd.notna(row.get('Impuestos $')) else 0.0
-            ))
+        for _, row in df_datos.iterrows():
+            master = str(row.get('Máster', '')).strip() if pd.notna(row.get('Máster')) else ''
+            package = str(row.get('Package Number', '')).strip() if pd.notna(row.get('Package Number')) else ''
+            tracking = str(row.get('Tracking Number', '')).strip() if pd.notna(row.get('Tracking Number')) else ''
+            valor_imp = limpiar_float(row.get('Valor impuestos', 0.0))
+
+            # Guardamos 'Valor impuestos' en impuestos_l (mantiene compatibilidad con tu tabla actual)
+            vals.append((master, tracking, package, valor_imp, '', 0.0, 0.0))
             
         BATCH_SIZE = 5000
         for i in range(0, len(vals), BATCH_SIZE):
@@ -348,13 +357,13 @@ def guardar_base_tracking_2(df_datos):
         
         conn.commit()
         conn.close()
-        return True, f"{len(vals)} registros guardados"
+        return True, f"{len(vals)} registros guardados correctamente."
     except Exception as e:
         if conn: conn.close()
         return False, str(e)
 
 def buscar_trackings_masivo_2(lista_buscar):
-    """Busca coincidencias masivas en 'tracking' O en 'package_number'"""
+    """Busca coincidencias masivas en las columnas 'tracking' O 'package_number'"""
     conn = get_connection()
     if not conn: return pd.DataFrame()
     todos_los_datos = []
@@ -362,12 +371,19 @@ def buscar_trackings_masivo_2(lista_buscar):
     try:
         cur = conn.cursor(dictionary=True)
         for i in range(0, len(lista_buscar), BATCH_SIZE):
-            lote = lista_buscar[i : i + BATCH_SIZE]
+            lote = [str(x).strip() for x in lista_buscar[i : i + BATCH_SIZE] if str(x).strip()]
             if not lote: continue
             
             format_strings = ','.join(['%s'] * len(lote))
             query = f"""
-                SELECT * FROM tracking_db_2 
+                SELECT 
+                    id,
+                    master_honduras AS 'Máster',
+                    package_number AS 'Package Number',
+                    tracking AS 'Tracking Number',
+                    impuestos_l AS 'Valor impuestos',
+                    created_at AS 'Fecha Carga'
+                FROM tracking_db_2 
                 WHERE tracking IN ({format_strings}) 
                 OR package_number IN ({format_strings})
             """
