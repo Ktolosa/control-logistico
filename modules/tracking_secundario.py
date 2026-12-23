@@ -11,51 +11,13 @@ from utils import (
 )
 
 
-def _normalizar_columnas(df):
-  """Alinea nombres de columnas comunes hacia la estructura estándar:
-
-    Máster, Package Number, Tracking Number, Valor impuestos
-    """
-  mapa = {}
-  for col in df.columns:
-    c_clean = str(col).strip().lower()
-    if c_clean in ["máster", "master", "master honduras", "máster honduras"]:
-      mapa[col] = "Máster"
-    elif c_clean in [
-        "package number",
-        "package",
-        "package_number",
-        "numero de paquete",
-        "no. paquete",
-    ]:
-      mapa[col] = "Package Number"
-    elif c_clean in [
-        "tracking number",
-        "tracking",
-        "tracking_number",
-        "guia",
-        "guía",
-        "no. tracking",
-    ]:
-      mapa[col] = "Tracking Number"
-    elif c_clean in [
-        "valor impuestos",
-        "impuestos",
-        "impuestos l",
-        "valor impuesto",
-        "impuesto",
-    ]:
-      mapa[col] = "Valor impuestos"
-  return df.rename(columns=mapa)
-
-
 def show(user_info):
   init_tracking_db_2()
 
   st.title("🔎 Tracking Secundario (Honduras)")
   st.markdown(
-      "Gestión masiva de bases (**Máster, Package Number, Tracking Number,"
-      " Valor impuestos**) y comparación simultánea."
+      "Gestión masiva de bases por posición de columna (**A: Máster, B: Package"
+      " Number, C: Tracking Number, D: Valor impuestos**)."
   )
 
   t1, t2, t3 = st.tabs(
@@ -199,13 +161,13 @@ def show(user_info):
                 key="btn_down_encontrados",
             )
 
-  # --- PESTAÑA 2: CARGAR BASE DE DATOS MASTER (MÚLTIPLES ARCHIVOS) ---
+  # --- PESTAÑA 2: CARGAR BASE DE DATOS MASTER (MÚLTIPLES ARCHIVOS, POR POSICIÓN) ---
   with t2:
     st.subheader("Cargar Bases de Datos (Múltiples archivos a la vez)")
     st.caption(
-        "Puedes seleccionar 1, 12 o más archivos al mismo tiempo. Estructura"
-        " esperada: **Máster**, **Package Number**, **Tracking Number**, **Valor"
-        " impuestos**."
+        "No importa el nombre de los encabezados: el sistema lee siempre las"
+        " primeras 4 columnas en orden (**A: Máster**, **B: Package Number**,"
+        " **C: Tracking Number**, **D: Valor impuestos**)."
     )
 
     uploaded_masters = st.file_uploader(
@@ -229,7 +191,7 @@ def show(user_info):
       for archivo in uploaded_masters:
         try:
           if archivo.name.lower().endswith(".csv"):
-            df_temp = pd.read_csv(archivo)
+            df_temp = pd.read_csv(archivo, dtype=str)
           else:
             excel_file = pd.ExcelFile(archivo)
             sheet_name = (
@@ -237,27 +199,61 @@ def show(user_info):
                 if "Control paquetes HN" in excel_file.sheet_names
                 else 0
             )
-            df_temp = pd.read_excel(archivo, sheet_name=sheet_name)
+            df_temp = pd.read_excel(archivo, sheet_name=sheet_name, dtype=str)
 
-          df_temp = _normalizar_columnas(df_temp)
+          if df_temp.shape[1] < 4:
+            errores_archivos.append(
+                f"{archivo.name}: Solo tiene {df_temp.shape[1]} columna(s). Se"
+                " esperan al menos 4 (A, B, C, D)."
+            )
+            continue
 
-          # Asegurar que existan las 4 columnas requeridas
-          for col in columnas_req:
-            if col not in df_temp.columns:
-              df_temp[col] = 0.0 if col == "Valor impuestos" else ""
+          # Tomar las primeras 4 columnas por POSICIÓN (ignora los nombres originales)
+          df_temp = df_temp.iloc[:, :4].copy()
+          df_temp.columns = columnas_req
 
-          df_temp = df_temp[columnas_req]
-          # Quitar filas donde tanto Package Number como Tracking Number estén vacíos
-          df_temp = df_temp.dropna(
-              subset=["Package Number", "Tracking Number"], how="all"
+          # Limpiar espacios y valores nulos
+          for col_txt in ["Máster", "Package Number", "Tracking Number"]:
+            df_temp[col_txt] = (
+                df_temp[col_txt]
+                .fillna("")
+                .astype(str)
+                .str.strip()
+                .replace(["nan", "None", "NaN"], "")
+            )
+
+          df_temp["Valor impuestos"] = (
+              df_temp["Valor impuestos"]
+              .fillna("0")
+              .astype(str)
+              .str.replace(",", "", regex=False)
+              .str.replace("$", "", regex=False)
+              .str.replace("L", "", regex=False)
+              .str.strip()
           )
-          lista_dfs.append(df_temp)
+          df_temp["Valor impuestos"] = pd.to_numeric(
+              df_temp["Valor impuestos"], errors="coerce"
+          ).fillna(0.0)
+
+          # Filtrar filas vacías donde tanto Package Number como Tracking Number estén en blanco
+          mask_validas = (df_temp["Package Number"] != "") | (
+              df_temp["Tracking Number"] != ""
+          )
+          df_temp = df_temp[mask_validas]
+
+          if df_temp.empty:
+            errores_archivos.append(
+                f"{archivo.name}: No contiene filas con datos en las columnas B"
+                " (Package Number) ni C (Tracking Number)."
+            )
+          else:
+            lista_dfs.append(df_temp)
         except Exception as e:
           errores_archivos.append(f"{archivo.name}: {e}")
 
       if errores_archivos:
         for err in errores_archivos:
-          st.error(f"Error leyendo {err}")
+          st.error(f"⚠️ {err}")
 
       if lista_dfs:
         df_total = pd.concat(lista_dfs, ignore_index=True)
